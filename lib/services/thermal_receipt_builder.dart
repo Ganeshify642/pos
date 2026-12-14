@@ -17,6 +17,8 @@ class ThermalReceiptBuilder {
 
   static String _fmt(double v) => _currFmt.format(v);
 
+  static const int _rasterBandHeight = 64;
+
   /// Builds ESC/POS bytes for an order receipt using canvas raster bitmap
   /// to support Gujarati, Indic scripts, and Unicode without printer encoding errors.
   static Future<List<int>> buildOrderReceipt({
@@ -26,15 +28,32 @@ class ThermalReceiptBuilder {
     required TaxSetting taxSettings,
     bool is80mm = false,
   }) async {
+    final chunks = await buildOrderReceiptChunks(
+      order: order,
+      items: items,
+      business: business,
+      taxSettings: taxSettings,
+      is80mm: is80mm,
+    );
+    return chunks.expand((c) => c).toList();
+  }
+
+  /// Builds chunked ESC/POS byte commands for an order receipt.
+  ///
+  /// Each raster band is at most [_rasterBandHeight] pixels tall so printers
+  /// with small receive buffers or `GS v 0` height limits do not overflow and
+  /// print garbage.
+  static Future<List<List<int>>> buildOrderReceiptChunks({
+    required Order order,
+    required List<OrderItem> items,
+    required BusinessSetting business,
+    required TaxSetting taxSettings,
+    bool is80mm = false,
+  }) async {
     final profile = await CapabilityProfile.load();
     final paperSize = is80mm ? PaperSize.mm80 : PaperSize.mm58;
     final generator = Generator(paperSize, profile);
-    final List<int> bytes = [];
 
-    // Reset printer
-    bytes.addAll(generator.reset());
-
-    // Render receipt to high-contrast bitmap image
     final receiptImage = await _renderOrderReceiptToImage(
       order: order,
       items: items,
@@ -43,15 +62,7 @@ class ThermalReceiptBuilder {
       is80mm: is80mm,
     );
 
-    if (receiptImage != null) {
-      bytes.addAll(generator.imageRaster(receiptImage));
-    }
-
-    // Feed & cut
-    bytes.addAll(generator.feed(1));
-    bytes.addAll(generator.cut());
-
-    return bytes;
+    return _buildReceiptChunksFromImage(generator, receiptImage);
   }
 
   /// Builds ESC/POS bytes for a test receipt
@@ -59,26 +70,84 @@ class ThermalReceiptBuilder {
     required BusinessSetting business,
     bool is80mm = false,
   }) async {
+    final chunks = await buildTestReceiptChunks(
+      business: business,
+      is80mm: is80mm,
+    );
+    return chunks.expand((c) => c).toList();
+  }
+
+  /// Builds chunked ESC/POS byte commands for a test receipt.
+  static Future<List<List<int>>> buildTestReceiptChunks({
+    required BusinessSetting business,
+    bool is80mm = false,
+  }) async {
     final profile = await CapabilityProfile.load();
     final paperSize = is80mm ? PaperSize.mm80 : PaperSize.mm58;
     final generator = Generator(paperSize, profile);
-    final List<int> bytes = [];
-
-    bytes.addAll(generator.reset());
 
     final testImage = await _renderTestReceiptToImage(
       business: business,
       is80mm: is80mm,
     );
 
-    if (testImage != null) {
-      bytes.addAll(generator.imageRaster(testImage));
+    return _buildReceiptChunksFromImage(generator, testImage);
+  }
+
+  /// Splits [image] into horizontal `GS v 0` raster bands of at most
+  /// [_rasterBandHeight] rows wrapped with `ESC 3 0` / `ESC 2` line-spacing
+  /// commands so chunked Bluetooth writes do not introduce blank line gaps.
+  @visibleForTesting
+  static List<List<int>> buildRasterChunksFromImage(
+    Generator generator,
+    img.Image? image,
+  ) =>
+      _buildReceiptChunksFromImage(generator, image);
+
+  static List<List<int>> _buildReceiptChunksFromImage(
+    Generator generator,
+    img.Image? image,
+  ) {
+    final List<List<int>> chunks = [];
+
+    // Initialize printer and set 0-dot line spacing (ESC 3 0) so any '\n'
+    // prepended by PrintBluetoothThermal.writeBytes between bands feeds 0 dots.
+    final List<int> header = [
+      ...generator.reset(),
+      27, 51, 0, // ESC 3 0
+    ];
+
+    if (image != null && image.height > 0 && image.width > 0) {
+      for (int y = 0; y < image.height; y += _rasterBandHeight) {
+        final int bandH = (y + _rasterBandHeight <= image.height)
+            ? _rasterBandHeight
+            : (image.height - y);
+        final img.Image band = img.copyCrop(
+          image,
+          x: 0,
+          y: y,
+          width: image.width,
+          height: bandH,
+        );
+        final bandBytes = generator.imageRaster(band);
+        if (chunks.isEmpty) {
+          chunks.add([...header, ...bandBytes]);
+        } else {
+          chunks.add(bandBytes);
+        }
+      }
+    } else {
+      chunks.add(header);
     }
 
-    bytes.addAll(generator.feed(1));
-    bytes.addAll(generator.cut());
+    // Restore default line spacing (ESC 2), feed & cut
+    chunks.add([
+      27, 50, // ESC 2
+      ...generator.feed(1),
+      ...generator.cut(),
+    ]);
 
-    return bytes;
+    return chunks;
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

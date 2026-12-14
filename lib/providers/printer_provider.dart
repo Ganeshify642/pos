@@ -285,7 +285,7 @@ class PrinterProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final bytes = await ThermalReceiptBuilder.buildOrderReceipt(
+      final chunks = await ThermalReceiptBuilder.buildOrderReceiptChunks(
         order: order,
         items: items,
         business: business,
@@ -293,7 +293,7 @@ class PrinterProvider extends ChangeNotifier {
         is80mm: is80mm,
       );
 
-      final success = await _printerService.printBytes(bytes);
+      final success = await _printerService.printByteChunks(chunks);
       _isPrinting = false;
 
       if (success) {
@@ -345,12 +345,12 @@ class PrinterProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final bytes = await ThermalReceiptBuilder.buildTestReceipt(
+      final chunks = await ThermalReceiptBuilder.buildTestReceiptChunks(
         business: business,
         is80mm: is80mm,
       );
 
-      final success = await _printerService.printBytes(bytes);
+      final success = await _printerService.printByteChunks(chunks);
       _isPrinting = false;
 
       if (success) {

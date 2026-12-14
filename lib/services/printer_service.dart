@@ -240,6 +240,29 @@ class PrinterService {
     }
   }
 
+  /// Send ESC/POS byte commands in paced chunks so Bluetooth thermal printers
+  /// with small receive buffers do not drop bytes and print garbage.
+  Future<bool> printByteChunks(
+    List<List<int>> chunks, {
+    Duration chunkDelay = const Duration(milliseconds: 80),
+  }) async {
+    try {
+      for (int i = 0; i < chunks.length; i++) {
+        final chunk = chunks[i];
+        if (chunk.isEmpty) continue;
+        final ok = await PrintBluetoothThermal.writeBytes(chunk);
+        if (!ok) return false;
+        if (i < chunks.length - 1) {
+          await Future.delayed(chunkDelay);
+        }
+      }
+      return true;
+    } catch (e) {
+      debugPrint('Print chunks error: $e');
+      return false;
+    }
+  }
+
   /// Send ESC/POS pulse kick command bytes directly to the connected Bluetooth printer
   /// to open an electronic cash drawer connected via the printer's DK port (RJ11/RJ12).
   ///
